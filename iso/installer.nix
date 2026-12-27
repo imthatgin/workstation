@@ -5,7 +5,7 @@
     # Minimal NixOS installation media, with COSMIC and the workstation tools
     # layered on top. The installer is performed with nixos-install from a
     # terminal; no disk is partitioned or formatted automatically.
-    (modulesPath + "/nixos/modules/installer/cd-dvd/installation-cd-minimal.nix")
+    (modulesPath + "/installer/cd-dvd/installation-cd-minimal.nix")
     ../modules/system.nix
     ../modules/desktop/cosmic.nix
     ../modules/hardware/nvidia.nix
