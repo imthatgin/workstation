@@ -1,0 +1,11 @@
+FROM docker.io/library/rust:1-bookworm
+
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    build-essential pkg-config libssl-dev clang lld mold git curl ca-certificates \
+    libudev-dev libasound2-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev \
+    libxinerama-dev libxcursor-dev libgl1-mesa-dev libvulkan-dev vulkan-tools \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN rustup component add rustfmt clippy
+WORKDIR /workspace
+CMD ["bash"]

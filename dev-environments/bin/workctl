@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Small rootless-Podman project environment manager; no repo files are created."""
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PROFILES = ROOT / "profiles"
+TEMPLATES = ROOT / "templates"
+STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "workctl"
+CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "workctl"
+UID = os.getuid()
+GID = os.getgid()
+
+def run(cmd, check=True):
+    return subprocess.run(cmd, check=check)
+
+def profile(name):
+    p = PROFILES / f"{name}.toml"
+    if not p.is_file():
+        raise SystemExit(f"Unknown profile {name!r}; available: {', '.join(x.stem for x in PROFILES.glob('*.toml'))}")
+    return tomllib.loads(p.read_text())
+
+def project_id(path):
+    real = str(Path(path).resolve())
+    return hashlib.sha256(real.encode()).hexdigest()[:16]
+
+def record_path(path):
+    return STATE / f"{project_id(path)}.json"
+
+def load_record(path):
+    p = record_path(path)
+    if p.exists():
+        return json.loads(p.read_text())
+    return None
+
+def save_record(path, name):
+    STATE.mkdir(parents=True, exist_ok=True)
+    record_path(path).write_text(json.dumps({
+        "project": str(Path(path).resolve()),
+        "profile": name
+    }, indent=2) + "\n")
+
+def container_name(path):
+    return "work-" + project_id(path)
+
+def build(name):
+    cfg = profile(name)
+    template = TEMPLATES / cfg["containerfile"] / "Containerfile"
+    if not template.is_file():
+        raise SystemExit(f"Missing Containerfile: {template}")
+    run(["podman", "build", "--pull=missing", "-t", cfg["image"],
+         "-f", str(template), str(template.parent)])
+
+def detect():
+    p = Path.cwd()
+    checks = [
+        ("Cargo.toml", "rust"),
+        ("package.json", "node"),
+        ("pyproject.toml", "python"),
+        ("requirements.txt", "python"),
+        ("go.mod", None),
+        ("CMakeLists.txt", "gamedev"),
+    ]
+    for marker, name in checks:
+        if (p / marker).exists():
+            if name:
+                print(name)
+            else:
+                print(f"Detected {marker}; create a Go profile to use it.")
+            return
+    print("No known project marker found.")
+
+def launch(name, args, interactive=False, detached=False):
+    cfg = profile(name)
+    project = Path.cwd().resolve()
+    image = cfg["image"]
+    cname = container_name(project)
+    command = ["podman", "run", "--name", cname]
+    if interactive:
+        command += ["-it"]
+    if detached:
+        command += ["-d"]
+    else:
+        command += ["--rm"]
+    command += [
+        "--userns=keep-id",
+        "--user", f"{UID}:{GID}",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--pids-limit=2048",
+        "--memory", str(cfg.get("memory", "8g")),
+        "--cpus", str(cfg.get("cpus", 4)),
+        "--network", str(cfg.get("network", "slirp4netns")),
+        "--workdir=/workspace",
+        "--volume", f"{project}:/workspace:rw",
+        "--env", "HOME=/tmp/home",
+        "--tmpfs", "/tmp:rw,nosuid,nodev,size=2g",
+        "--tmpfs", f"/tmp/home:rw,nosuid,nodev,size=512m,uid={UID},gid={GID}",
+    ]
+
+    # Optional persistent language caches, kept separate from project contents.
+    cache_volumes = {
+        "rust": ["cargo-registry:/tmp/home/.cargo/registry", "cargo-git:/tmp/home/.cargo/git"],
+        "node": ["npm-cache:/tmp/home/.npm"],
+        "python": ["uv-cache:/tmp/home/.cache/uv"],
+        "gamedev": ["shader-cache:/tmp/home/.cache"],
+        "blender": ["blender-cache:/tmp/home/.cache"],
+    }
+    for volume in cache_volumes.get(name, []):
+        command += ["--volume", volume]
+
+    gpu = bool(cfg.get("gpu", False)) or args.gpu
+    desktop = bool(cfg.get("desktop", False)) or args.desktop
+    audio = bool(cfg.get("audio", False)) or args.audio
+
+    if args.security == "restricted":
+        # Restricted profile is deliberately non-GUI, non-GPU and offline.
+        command += [
+            "--read-only",
+            "--network=none",
+            "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g",
+        ]
+        gpu = desktop = audio = False
+    elif args.security != "standard":
+        raise SystemExit("This CLI only implements standard/restricted containers. Use a disposable VM for AI/untrusted execution.")
+
+    if gpu:
+        command += ["--device", "nvidia.com/gpu=all", "--security-opt=label=disable"]
+
+    if desktop:
+        runtime = Path(os.environ.get("XDG_RUNTIME_DIR", ""))
+        wayland_display = os.environ.get("WAYLAND_DISPLAY")
+        if not runtime.is_dir() or not wayland_display:
+            raise SystemExit("Desktop integration requires a COSMIC Wayland session (XDG_RUNTIME_DIR and WAYLAND_DISPLAY).")
+        socket = runtime / wayland_display
+        if not socket.exists():
+            raise SystemExit(f"Wayland socket not found: {socket}")
+        target_dir = "/tmp/workctl-runtime"
+        target_socket = f"{target_dir}/{wayland_display}"
+        command += [
+            "--tmpfs", f"{target_dir}:rw,nosuid,nodev,mode=700,uid={UID},gid={GID}",
+            "--volume", f"{socket}:{target_socket}:rw",
+            "--env", f"XDG_RUNTIME_DIR={target_dir}",
+            "--env", f"WAYLAND_DISPLAY={wayland_display}",
+            "--env", "QT_QPA_PLATFORM=wayland",
+            "--env", "GDK_BACKEND=wayland",
+        ]
+
+    if audio:
+        runtime = Path(os.environ.get("XDG_RUNTIME_DIR", ""))
+        pipewire = runtime / "pipewire-0"
+        if pipewire.exists():
+            target = "/tmp/workctl-audio/pipewire-0"
+            command += [
+                "--tmpfs", f"/tmp/workctl-audio:rw,nosuid,nodev,mode=700,uid={UID},gid={GID}",
+                "--volume", f"{pipewire}:{target}:rw",
+                "--env", "PIPEWIRE_REMOTE=/tmp/workctl-audio/pipewire-0",
+            ]
+        else:
+            print("Warning: PipeWire socket not found; continuing without audio.", file=sys.stderr)
+
+    command.append(image)
+    command += getattr(args, "command", None) or ["bash"]
+    run(command)
+
+def main():
+    parser = argparse.ArgumentParser(prog="workctl")
+    sub = parser.add_subparsers(dest="action", required=True)
+
+    p = sub.add_parser("build")
+    p.add_argument("profile")
+
+    p = sub.add_parser("create")
+    p.add_argument("profile")
+
+    p = sub.add_parser("shell")
+    p.add_argument("--profile")
+    p.add_argument("--gpu", action="store_true")
+    p.add_argument("--desktop", action="store_true")
+    p.add_argument("--audio", action="store_true")
+    p.add_argument("--security", choices=["standard", "restricted"], default="standard")
+
+    p = sub.add_parser("run")
+    p.add_argument("profile")
+    p.add_argument("--gpu", action="store_true")
+    p.add_argument("--desktop", action="store_true")
+    p.add_argument("--audio", action="store_true")
+    p.add_argument("--security", choices=["standard", "restricted"], default="standard")
+    p.add_argument("command", nargs=argparse.REMAINDER)
+
+    sub.add_parser("detect")
+    sub.add_parser("list")
+    sub.add_parser("stop")
+    sub.add_parser("remove")
+    sub.add_parser("update")
+
+    args = parser.parse_args()
+    if args.action == "build":
+        build(args.profile)
+    elif args.action == "create":
+        profile(args.profile)
+        save_record(Path.cwd(), args.profile)
+        print(f"Associated {Path.cwd()} with profile {args.profile}; no repository files created.")
+    elif args.action == "detect":
+        detect()
+    elif args.action == "shell":
+        rec = load_record(Path.cwd())
+        name = args.profile or (rec or {}).get("profile")
+        if not name:
+            raise SystemExit("No profile associated. Run `workctl create <profile>` or use `--profile`.")
+        launch(name, args, interactive=True)
+    elif args.action == "run":
+        launch(args.profile, args, interactive=not bool(args.command))
+    elif args.action == "list":
+        for f in STATE.glob("*.json") if STATE.exists() else []:
+            print(json.loads(f.read_text()))
+        run(["podman", "ps", "-a"], check=False)
+    elif args.action == "stop":
+        run(["podman", "stop", container_name(Path.cwd())], check=False)
+    elif args.action == "remove":
+        run(["podman", "rm", "-f", container_name(Path.cwd())], check=False)
+        rp = record_path(Path.cwd())
+        if rp.exists():
+            rp.unlink()
+        print("Container and association removed. Project files and named caches were preserved.")
+    elif args.action == "update":
+        for f in PROFILES.glob("*.toml"):
+            build(f.stem)
+
+if __name__ == "__main__":
+    main()

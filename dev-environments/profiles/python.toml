@@ -1,0 +1,8 @@
+image = "localhost/work-python:latest"
+containerfile = "python"
+memory = "12g"
+cpus = 6
+network = "slirp4netns"
+gpu = false
+desktop = false
+audio = false

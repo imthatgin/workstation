@@ -1,0 +1,9 @@
+FROM docker.io/library/node:22-bookworm
+
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    build-essential python3 make g++ git curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN corepack enable
+WORKDIR /workspace
+CMD ["bash"]

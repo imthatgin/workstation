@@ -1,0 +1,8 @@
+image = "localhost/work-node:latest"
+containerfile = "node"
+memory = "8g"
+cpus = 4
+network = "slirp4netns"
+gpu = false
+desktop = false
+audio = false

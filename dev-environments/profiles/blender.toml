@@ -1,0 +1,8 @@
+image = "localhost/work-blender:latest"
+containerfile = "blender"
+memory = "16g"
+cpus = 8
+network = "slirp4netns"
+gpu = true
+desktop = true
+audio = true

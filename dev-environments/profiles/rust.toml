@@ -1,0 +1,8 @@
+image = "localhost/work-rust:latest"
+containerfile = "rust"
+memory = "8g"
+cpus = 4
+network = "slirp4netns"
+gpu = false
+desktop = false
+audio = false
