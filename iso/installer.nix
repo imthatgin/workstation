@@ -9,7 +9,7 @@
     ../modules/system.nix
     ../modules/desktop/cosmic.nix
     # ../modules/hardware/nvidia.nix
-    ../modules/gaming/steam.nix
+    # ../modules/gaming/steam.nix
     ../modules/containers/podman.nix
     ../modules/development/tools.nix
     ../modules/security/base.nix

@@ -30,7 +30,7 @@
     ripgrep
     fd
     fzf
-    htop
+    #htop
     btop
     pciutils
     usbutils
