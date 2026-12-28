@@ -8,7 +8,7 @@
     (modulesPath + "/installer/cd-dvd/installation-cd-minimal.nix")
     ../modules/system.nix
     ../modules/desktop/cosmic.nix
-    ../modules/hardware/nvidia.nix
+    # ../modules/hardware/nvidia.nix
     ../modules/gaming/steam.nix
     ../modules/containers/podman.nix
     ../modules/development/tools.nix
